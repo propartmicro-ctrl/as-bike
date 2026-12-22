@@ -388,7 +388,7 @@ const xpOf=(s,min,cfg)=>s.kind==='race'?((DIST[cfg&&cfg.dist]||DIST.full).xp):Ma
 /* AS Coaching · home trainer module (Web Bluetooth). No UI here.
    ASTrainer: smart trainer over FTMS (standard Fitness Machine Service): live power/cadence/speed, ERG power target, slope.
               Falls back to the Cycling Power service (reading only, no resistance control).
-   ASHeart:   Bluetooth heart rate strap.   ASSim: fake trainer with the same interface (demo and tests). */
+   ASSim: fake trainer with the same interface (demo and tests). */
 const BLE={ftms:0x1826,cps:0x1818,hrs:0x180D,feat:0x2ACC,bike:0x2AD2,cp:0x2AD9,range:0x2AD8,cpm:0x2A63,hrm:0x2A37,dis:0x180A,fw:0x2A26};
 /* '1.5.36' < '1.10.0' : compare version numbers, null when one is unreadable */
 const verLt=(a,b)=>{const n=v=>{const m=/(\d+)\.(\d+)(?:\.(\d+))?/.exec(v||'');return m?m.slice(1).map(x=>+x||0):null},x=n(a),y=n(b);if(!x||!y)return null;for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]<y[i];return false};
@@ -415,8 +415,6 @@ function parsePower(dv,prev){
  if(f&32&&i+4<=dv.byteLength){const rev=dv.getUint16(i,true),t=dv.getUint16(i+2,true);o.crank={rev,t};
   if(prev){const dr=(rev-prev.rev)&0xffff,dt=((t-prev.t)&0xffff)/1024;if(dt>0&&dr<20)o.c=Math.round(dr/dt*60)}}
  return o}
-/* null when the strap says it has no skin contact, or sends nonsense */
-const parseHR=dv=>{const f=dv.getUint8(0),v=f&1?dv.getUint16(1,true):dv.getUint8(1);return(f&6)===4||v<25||v>245?null:v};
 
 class ASEmitter{constructor(){this.h={}}on(k,f){(this.h[k]=this.h[k]||[]).push(f);return this}emit(k,v){(this.h[k]||[]).forEach(f=>{try{f(v)}catch(e){}})}}
 
@@ -472,13 +470,6 @@ class ASTrainer extends ASEmitter{
    if(r===1||r===-1)this.sent=w}}finally{this.busy=false}}
  setPower(w){if(this.caps.erg)this.set('w',Math.round(Math.max(this.caps.min||0,Math.min(this.caps.max||2000,w))))}
  setGrade(g){if(this.caps.sim)this.set('g',Math.max(-10,Math.min(20,Math.round(g*10)/10)))}
-}
-class ASHeart extends ASEmitter{
- constructor(){super();this.ok=false;this.closed=false}
- async pick(){this.dev=await navigator.bluetooth.requestDevice({filters:[{services:[BLE.hrs]},{namePrefix:'HRM'}],optionalServices:[BLE.hrs]});this.name=this.dev.name||'Ceinture cardio';this.dev.addEventListener('gattserverdisconnected',()=>this.lost());await this.open();return this}
- async open(){const g=await this.dev.gatt.connect(),c=await(await g.getPrimaryService(BLE.hrs)).getCharacteristic(BLE.hrm);c.addEventListener('characteristicvaluechanged',e=>this.emit('data',parseHR(e.target.value)));await c.startNotifications();this.ok=true;this.emit('state','on')}
- async lost(){this.ok=false;this.emit('state',this.closed?'off':'lost');for(let k=0;k<8&&!this.closed;k++){await new Promise(r=>setTimeout(r,2000+k*1000));if(this.closed)return;try{await this.open();return}catch(e){}}}
- close(){this.closed=true;this.ok=false;try{this.dev.gatt.disconnect()}catch(e){}this.emit('state','off')}
 }
 /* simulated rider: follows the target with a little noise */
 class ASSim extends ASEmitter{
@@ -587,6 +578,51 @@ const chunkMax=a=>{const o=[];for(let i=0;i<a.length;i+=1000)o.push(Math.max(...
 function tcx(r,t0,smp){const iso=s=>new Date(t0+s*1000).toISOString();let d=0;const pts=smp.map(x=>{d+=(x[3]||0)/3.6;return`<Trackpoint><Time>${iso(x[4])}</Time><DistanceMeters>${d.toFixed(1)}</DistanceMeters>${x[2]>0?`<HeartRateBpm><Value>${Math.round(x[2])}</Value></HeartRateBpm>`:''}${x[1]!=null?`<Cadence>${Math.min(254,Math.round(x[1]))}</Cadence>`:''}<Extensions><TPX xmlns="http://www.garmin.com/xmlschemas/ActivityExtension/v2"><Speed>${((x[3]||0)/3.6).toFixed(2)}</Speed>${x[0]!=null?`<Watts>${Math.max(0,Math.round(x[0]))}</Watts>`:''}</TPX></Extensions></Trackpoint>`}).join('\n');
  return`<?xml version="1.0" encoding="UTF-8"?>\n<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Biking"><Id>${iso(0)}</Id><Lap StartTime="${iso(0)}"><TotalTimeSeconds>${smp.length}</TotalTimeSeconds><DistanceMeters>${d.toFixed(1)}</DistanceMeters><Calories>${r.kj||0}</Calories><Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod><Track>\n${pts}\n</Track></Lap><Notes>${String(r.t||'').replace(/[<&]/g,'')} · AS Bike</Notes></Activity></Activities></TrainingCenterDatabase>`}
 
+/* AS Coaching · Bluetooth heart rate strap, shared by every AS app (one tap to connect per app: the browser forgets the device on each page).
+   Standard Heart Rate service 0x180D: Garmin HRM-Pro Plus, HRM-Dual, Polar H9/H10, Wahoo TICKR…
+   Markup: ASHR.row(buttonClass,hint) · [data-hron] shown while a strap is in use, [data-hroff] while none is · [data-hrv] live value
+   · [data-hrc] connect button, its label when off in data-hrl. ASHR.ref(): threshold / max HR, replaced by apps that know better.
+   ASHR.since(): average and max since the strap was connected.
+   ASHR.rec(active) starts averaging, ASHR.stop() returns {hr,hrm} (nothing under 1 minute). */
+const ASHR=(()=>{
+ const OK=!!(navigator.bluetooth&&navigator.bluetooth.requestDevice),IOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+ let dev=null,st='off',err='',val=null,at=0,run=0,last=[],R=null,A=null,tm=null;
+ const ref=()=>{try{const r=JSON.parse(localStorage.getItem('as_hr_ref')||'null');if(r&&(r.lthr>0||r.fcmax>0))return r;const v=+localStorage.getItem('as_fcmax');return v>0?{lthr:0,fcmax:v}:null}catch(e){return null}};
+ const add=(o,v,t)=>{const w=Math.min(5,Math.max(0,(t-(o.t||t-1000))/1000));o.s+=v*w;o.w+=w;o.m=Math.max(o.m,v)};
+ /* flags bit 2 = the strap can tell skin contact, bit 1 = contact is on */
+ const parse=d=>{const f=d.getUint8(0),v=f&1?d.getUint16(1,true):d.getUint8(1);return(f&6)===4||v<25||v>245?null:v};
+ const now=()=>st==='on'&&val!=null&&Date.now()-at<8000?val:null;
+ const paint=()=>{const b=now(),r=api.ref(),z=zone(b,r);document.querySelectorAll('[data-hrv]').forEach(e=>{const t=b==null?'–':String(b);if(e.textContent!==t)e.textContent=t});
+  document.querySelectorAll('[data-hrk]').forEach(e=>{const t=b==null?'♥ Ceinture cardio':'♥ '+b+' bpm'+(z?' · Zone '+z:'');if(e.textContent!==t)e.textContent=t});
+  document.querySelectorAll('[data-hron]').forEach(e=>{e.hidden=st!=='on'&&st!=='lost'});document.querySelectorAll('[data-hroff]').forEach(e=>{e.hidden=!OK||st==='on'||st==='lost'});
+  document.querySelectorAll('[data-hrfc]').forEach(e=>{e.hidden=!(st==='on'&&(!r||e.contains(document.activeElement)))});
+  document.querySelectorAll('[data-hrt]').forEach(e=>{const t=err||(st==='on'?dev.name+(b==null?' · en attente du signal':''):st==='busy'?'Connexion…':st==='lost'?'Signal perdu, reconnexion…':e.dataset.hrt||'Facultative. Porte-la, puis connecte-la.');if(e.textContent!==t)e.textContent=t});
+  document.querySelectorAll('[data-hrc]').forEach(e=>{const t=st==='on'||st==='lost'?'Déconnecter':st==='busy'?(e.dataset.hrl?'Connexion…':'…'):e.dataset.hrl||'Connecter';if(e.textContent!==t)e.textContent=t;e.disabled=st==='busy'})};
+ const set=s=>{st=s;clearInterval(tm);if(s==='on'||s==='lost')tm=setInterval(paint,1000);paint();document.dispatchEvent(new CustomEvent('ashr',{detail:s}))};
+ const got=v=>{const t=Date.now();if(v==null)return;val=v;if(R){if(R.on())add(R,v,t);R.t=t}if(A){add(A,v,t);A.t=t}at=t;last.push([t,v]);while(last.length&&t-last[0][0]>60000)last.shift();paint()};
+ const open=async()=>{const g=await dev.gatt.connect(),c=await(await g.getPrimaryService(0x180D)).getCharacteristic(0x2A37);c.addEventListener('characteristicvaluechanged',e=>got(parse(e.target.value)));await c.startNotifications()};
+ const lost=async()=>{const k=run;if(st!=='on')return;set('lost');for(let i=0;i<40&&k===run;i++){await new Promise(r=>setTimeout(r,Math.min(2000+i*1500,20000)));if(k!==run)return;try{await open();if(k===run)set('on');return}catch(e){}}if(k===run)close()};
+ const close=()=>{run++;const d=dev;dev=null;val=null;last=[];A=null;try{d&&d.gatt.disconnect()}catch(e){}set('off')};
+ /* from a tap only: the browser shows its own list of devices */
+ const connect=async()=>{if(!OK||st==='busy')return;err='';const k=++run;set('busy');
+  try{const d=await navigator.bluetooth.requestDevice({filters:[{services:[0x180D]},{namePrefix:'HRM'}],optionalServices:[0x180D]});if(k!==run)return;dev={name:d.name||'Ceinture cardio',gatt:d.gatt};d.addEventListener('gattserverdisconnected',()=>{if(k===run)lost()});await open();A={s:0,w:0,m:0,t:0};set('on')}
+  catch(e){const no=e&&e.name==='NotFoundError',off=no&&/globally disabled|adapter/i.test(e.message||'');err=off?'Active le Bluetooth de ton appareil, puis réessaie.':no?'':'Connexion impossible. Porte la ceinture, humidifie les électrodes et ferme les autres applis qui l’utilisent.';close()}};
+ document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-hrc]');if(!b)return;e.preventDefault();st==='on'||st==='lost'?close():connect()});
+ document.addEventListener('change',e=>{const l=e.target.closest&&e.target.closest('[data-hrfc]');if(!l)return;const v=Math.round(+e.target.value||0);try{v>=140&&v<=225?localStorage.setItem('as_fcmax',v):localStorage.removeItem('as_fcmax')}catch(x){}e.target.blur();paint()});
+ const row=(cls,hint)=>OK?`<div class="ashr" style="display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:left"><span style="min-width:0"><b data-hrk>♥ Ceinture cardio</b><br><span data-hrt="${hint||''}" style="font-size:14px;opacity:.8;font-weight:400"></span></span><button type="button" class="${cls||''}" data-hrc style="flex:none"></button></div><div data-hrfc hidden><label style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px;font-size:14px;font-weight:400;text-align:left"><span>Ta FC max, pour voir tes zones (facultatif)</span><input type="number" min="140" max="225" inputmode="numeric" placeholder="185" style="width:84px;flex:none;min-height:44px;font-size:16px;font-family:inherit;padding:0 10px;border:1px solid #8a90a0;border-radius:10px;background:transparent;color:inherit;margin:0"></label></div>`
+  :`<div class="ashr" style="font-size:14px;opacity:.8;text-align:left">♥ Ceinture cardio : ${IOS?'l’iPhone ne donne pas accès au Bluetooth dans les applis web. Elle marche dans Chrome sur Android ou sur ordinateur.':'ouvre l’appli dans Chrome ou Edge, sur Android ou sur ordinateur.'}</div>`;
+ /* same heart rate zones as AS Multi: share of threshold HR, else of maximum HR */
+ const Z={z1:[.68,.80,.55,.65],z2:[.81,.89,.65,.78],z3:[.90,.93,.78,.85],z4:[.95,1,.86,.92],z5:[1,1.06,.92,1]};
+ const range=(z,r)=>{const q=Z[z];if(!q||!r)return null;return r.lthr>0?[Math.round(r.lthr*q[0]),Math.round(r.lthr*q[1])]:r.fcmax>0?[Math.round(r.fcmax*q[2]),Math.round(r.fcmax*q[3])]:null};
+ const zone=(b,r)=>{if(b==null||!r)return 0;const l=r.lthr>0?[.805,.895,.94,1].map(k=>k*r.lthr):r.fcmax>0?[.65,.78,.855,.92].map(k=>k*r.fcmax):null;return l?1+l.filter(x=>b>=x).length:0};
+ const api={ok:OK,ref,row,paint,now,connect,close,range,zone,state:()=>st,
+  rec(on,keep){R=keep&&keep.w!=null?keep:{s:0,w:0,m:0};Object.defineProperty(R,'on',{value:on||(()=>true),configurable:true,enumerable:false});R.t=0;return R},
+  stop(){const r=R;R=null;return r&&r.w>=60?{hr:Math.round(r.s/r.w),hrm:r.m}:{}},
+  since(){return A&&A.w>=60?{min:Math.round(A.w/60),hr:Math.round(A.s/A.w),hrm:A.m}:null},
+  peak(sec){const t=Date.now(),l=last.filter(x=>t-x[0]<=sec*1000).map(x=>x[1]);return l.length?Math.max(...l):null}};
+ return api
+})();
+
 </script>
 <script>
 const SB_CONF={url:'https://tmjjmqetrmbevdljfhfh.supabase.co',key:'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRtamptcWV0cm1iZXZkbGpmaGZoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc1MzEyNjUsImV4cCI6MjExMzEwNzI2NX0.aKVOQ64LNFpuu1j3VDqEXZkZm7SsH7IpUiVHHopY5FU'};
@@ -605,7 +641,7 @@ const zc=p=>p<.56?'#b9bdc9':p<.76?'#0091c2':p<.88?'#1f9d55':p<.95?'#f2a900':p<1.
 /* ---------- state ---------- */
 const blank=()=>({v:1,cfg:null,free:false,done:{},rides:[],del:{},ftp:0,ftpH:[],lthr:0,fcmax:0,kg:0,opt:{beep:true},upd:0});
 let S=blank(),sb=null,USER=null,EXT=[],MULTI=null,VIEW='today',SYNC='',lastPush='',PULLED=false;
-let HT=null,HTD=null,HR=null,HRV=null,L=null;
+let HT=null,HTD=null,L=null;
 try{sb=window.supabase.createClient(SB_CONF.url,SB_CONF.key,{auth:{persistSession:true,autoRefreshToken:true,storageKey:'qdf-auth'}})}catch(e){}
 const key=()=>LS+(USER?'_'+USER.id:''),mkey=()=>'asb_multi'+(USER?'_'+USER.id:'');
 const ls=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(k)||'null');localStorage.setItem(k,JSON.stringify(v))}catch(e){return null}};
@@ -695,13 +731,16 @@ const mini=s=>`<button class="mini" data-open="${s.id}"><span class="sic">${ico(
 const bossCard=()=>{const b=boss();return `<div class="card boss"><div class="row"><div class="nm">Boss de la semaine · ${esc(b.name)}</div><div style="font-size:13px;color:var(--mut);white-space:nowrap">${b.hp?b.hp+' / '+b.max+' PV':'Vaincu !'}</div></div><div class="bossbar" role="img" aria-label="${b.hp} points de vie sur ${b.max}"><i style="width:${Math.round(100*b.hp/b.max)}%"></i></div><p class="note">Chaque séance, dans n’importe quelle appli AS, lui fait perdre des PV.</p></div>`};
 const login=()=>sb&&!USER?`<div class="banner"><span>Connecte-toi sur le portail pour garder tes sorties et partager ton XP.</span><a href="../">Se connecter</a></div>`:'';
 const htTxt=()=>!HT?(bleOK()?'Non connecté · touche pour le connecter':'Connexion impossible dans ce navigateur'):HT.ok?(HT.sim?'Démonstration, rien n’est enregistré':'Connecté · '+(HT.caps.erg?'résistance pilotée':'lecture seule')):'Reconnexion en cours…';
-const htCard=()=>`<button class="card ht" data-dev="1"><span class="dot ${HT?(HT.ok?'on':'lost'):''}" id="htDot"></span><span class="m"><b>${HT?esc(HT.name):'Home trainer'}</b><small id="htTxt">${esc(htTxt())}</small></span>${HR&&HR.ok?`<span class="chip">♥ <span id="hrTxt">${HRV||'–'}</span></span>`:''}<span aria-hidden="true">${ico('<path d="M9 5l7 7-7 7"/>',18)}</span></button>`;
+const htCard=()=>`<button class="card ht" data-dev="1"><span class="dot ${HT?(HT.ok?'on':'lost'):''}" id="htDot"></span><span class="m"><b>${HT?esc(HT.name):'Home trainer'}</b><small id="htTxt">${esc(htTxt())}</small></span><span aria-hidden="true">${ico('<path d="M9 5l7 7-7 7"/>',18)}</span></button>`;
+
+const hrCard=()=>`<div class="card">${ASHR.row('b2')}</div>`;
+ASHR.ref0=ASHR.ref;ASHR.ref=()=>{const p=phys();return p.lthr>0||p.fcmax>0?{lthr:p.lthr?p.lthr*.97:0,fcmax:p.fcmax||0}:ASHR.ref0()};
 
 /* ---------- views ---------- */
 let REC=null;
 function vToday(){const t=today(),P=PLAN(),w=wkOf(t),td=allS().filter(s=>s.date===t),nx=allS().filter(s=>s.date>t).slice(0,3);let h=login();
  if(REC)h+=`<div class="banner"><span><b>Séance interrompue</b> : ${esc(REC.s.t)}, ${fmtMin(REC.smp.length/60)}.</span><button data-rec="1">Récupérer</button></div>`;
- h+=htCard();
+ h+=htCard()+hrCard();
  if(!P.length)h+=`<div class="card"><h2 style="font-size:20px">Roule comme tu veux</h2><p class="why">Choisis une séance à la carte ou une sortie libre. Tu peux aussi créer un plan sur mesure.</p><div class="rw"><button class="b1" data-v="lib">Choisir une séance</button><button class="b2" data-ask="1">Créer mon plan</button></div></div>`;
  else{if(w){const ok=w.s.filter(s=>(doneOf(s.id)||{}).st==='ok').length,mn=w.s.reduce((a,s)=>a+s.min,0),dm=w.s.reduce((a,s)=>{const d=doneOf(s.id);return a+(d&&d.st==='ok'?d.min||0:0)},0),goal=multiOn()?MULTI.cfg.raceDate:S.cfg.goal==='event'?S.cfg.date:null;
    h+=`<div class="card"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap"><span class="chip" style="background:${PHC[w.ph]};color:${['peak','taper','race'].includes(w.ph)?'#fff':'#0e0f12'}">${PH[w.ph]}</span><span style="font-size:13px;color:var(--mut)">Semaine ${w.i+1} / ${P.length}${goal?' · J-'+Math.max(0,Math.round((pd(goal)-pd(t))/864e5)):''}</span></div><div style="display:flex;justify-content:space-between;margin-top:10px;font-size:14px"><span>${ok} / ${w.s.length} séance${w.s.length>1?'s':''} vélo</span><span>${fmtMin(dm)} / ${fmtMin(mn)}</span></div><div class="hb"><i style="width:${Math.min(100,Math.round(100*dm/Math.max(1,mn)))}%"></i></div>${w.adj?'<p class="note">Semaine allégée de 10 % : la précédente a été dure ou incomplète.</p>':''}${multiOn()?'<p class="note">Tes séances viennent de ton plan <a href="../as-multi/">AS Multi</a>.</p>':''}</div>`}
@@ -753,7 +792,8 @@ function render(){const lv=lvOf(totXP());$('ring').innerHTML=ring(lv,30);$('lvT'
  $('sub').textContent=multiOn()?(MULTI.cfg.raceName||'Triathlon')+' · plan AS Multi':S.cfg?(S.cfg.goal==='event'?S.cfg.name||'Mon épreuve':GOALS[S.cfg.goal].n):'Vélo et home trainer';
  const ask=VIEW==='ask'||(!S.cfg&&!S.free&&!multiOn()&&VIEW==='today');
  document.querySelectorAll('nav button').forEach(b=>{if(b.dataset.v===(ask?'':VIEW))b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
- $('main').innerHTML=ask?vAsk():VIEW==='plan'?vPlan():VIEW==='lib'?vLib():VIEW==='prog'?vProg():VIEW==='set'?vSet():vToday();
+ $('main').innerHTML=ask?vAsk():VIEW==='plan'?vPlan():VIEW==='lib'?vLib():VIEW==='prog'?vProg():VIEW==='set'?vSet():vToday();ASHR.paint();
+ try{const p=phys();if(p.lthr>0||p.fcmax>0)localStorage.setItem('as_hr_ref',JSON.stringify({lthr:p.lthr||0,fcmax:p.fcmax||0}))}catch(e){}
  if($('ask')){$('ask').onchange=()=>{$('evb').hidden=$('ask').querySelector('input[name=goal]:checked').value!=='event'};$('noplan').onclick=()=>{if(!S.cfg)S.free=true;VIEW=S.cfg?'set':'today';save();render();scrollTo(0,0)};
   $('ask').onsubmit=e=>{e.preventDefault();const c=readAsk();if(typeof c==='string'){$('aerr').textContent=c;return}const f=c._ftp;delete c._ftp;S.cfg=c;if(f&&f!==curFTP())setFTP(f,'Saisie');VIEW='today';save();render();scrollTo(0,0);toast('Ton plan est prêt')}}
  if($('phy'))$('phy').onsubmit=e=>{e.preventDefault();const f=+$('pf').value||0,l=+$('pl').value||0,m=+$('pm').value||0;if(f&&(f<60||f>550)){$('perr').textContent='FTP : entre 60 et 550 W.';return}if(l&&m&&l>=m){$('perr').textContent='La FC au seuil doit être plus basse que la FC max.';return}if(l&&l!==phys().lthr)S.lthrPend=true;S.lthr=l;S.fcmax=m;S.kg=+String($('pk').value).replace(',','.')||0;if(f&&f!==curFTP())setFTP(f,'Saisie');save();render();toast('Repères enregistrés')};
@@ -769,11 +809,10 @@ const bleErr=(e,what)=>e&&e.name==='NotFoundError'?(/globally disabled|adapter/i
 function devDialog(then){const live=!!L;
  const h=`<h3 style="font-size:20px">Home trainer</h3>${!bleOK()?`<p class="why">${NOBLE}</p>`:HT&&!HT.sim?`<p class="why" style="margin-top:4px">${esc(HT.name)} · ${HT.ok?'connecté':'reconnexion…'}${HT.fw?' · firmware '+esc(HT.fw):''}</p><div class="stats"><div><b id="dvP">–</b><span>puissance</span></div><div><b id="dvC">–</b><span>cadence</span></div></div><p class="note">${HT.old==='ctl'?'<b>Résistance non pilotée.</b> Ton KICKR a sans doute un ancien firmware : mets-le à jour dans l’appli Wahoo (gratuit), ferme-la, puis reconnecte-le ici. En attendant, change de vitesse pour suivre les cibles.':HT.caps.erg?'Mode ERG disponible : la résistance suivra les watts de ta séance.':'Ce capteur donne la puissance mais ne laisse pas régler la résistance : change de vitesse pour suivre les cibles.'}</p>${HT.old==='upd'?'<p class="note"><b>Mise à jour conseillée</b> dans l’appli Wahoo : elle corrige un pic de résistance au passage ERG → pente et des watts fantômes en roue libre.</p>':''}${HT.caps.erg?'<p class="note">En ERG, reste sur le petit plateau, au milieu de la cassette, et ne change plus de vitesse : garde ta cadence, la résistance fait le reste.</p>':''}`:`<ol class="tips"><li>Allume le home trainer et donne quelques tours de pédale.</li><li>Ferme Zwift ou toute autre appli qui l’utilise.</li><li>Touche « Connecter » et choisis-le dans la liste.</li></ol>`}
  <div class="err" id="derr" role="alert"></div><div class="rw" style="margin-top:0">${bleOK()?(HT&&!HT.sim?`<button class="b2" id="dOff">Déconnecter</button>`:`<button class="b1" id="dOn">Connecter</button><button class="b2" id="dAll">Je ne le vois pas</button>`):''}</div>
- ${bleOK()?`<h3 style="font-size:17px;margin-top:18px">Ceinture cardio</h3><p class="note">${HR?esc(HR.name)+' · '+(HR.ok?'connectée':'reconnexion…'):'Facultative. La plupart des ceintures Bluetooth fonctionnent.'}</p><div class="rw"><button class="b2" id="dHr">${HR?'Déconnecter':'Connecter une ceinture'}</button></div>`:''}
- <button class="b2 full" id="dX" style="margin-top:18px">${then?'Retour':'Fermer'}</button>`;dlg(h);
+ ${bleOK()?`<div style="margin-top:18px;border-top:1px solid var(--line);padding-top:14px">${ASHR.row('b2')}</div>`:''}
+ <button class="b2 full" id="dX" style="margin-top:18px">${then?'Retour':'Fermer'}</button>`;dlg(h);ASHR.paint();
  const conn=async all=>{const b=$('dOn');$('derr').textContent='';if(b){b.disabled=true;b.textContent='Connexion…'}const h=new ASTrainer();try{await h.pick(all);useHT(h);h.emit('state','on');toast(h.name+' connecté');then?then():devDialog();if(!L)devCard()}catch(e){h.close();const m=bleErr(e,'au home trainer');if($('derr'))$('derr').textContent=m;if(b){b.disabled=false;b.textContent='Connecter'}}};
  if($('dOn'))$('dOn').onclick=()=>conn(false);if($('dAll'))$('dAll').onclick=()=>conn(true);if($('dOff'))$('dOff').onclick=()=>{HT.close();HT=null;HTD=null;devDialog(then);devCard()};
- if($('dHr'))$('dHr').onclick=async()=>{if(HR){HR.close();HR=null;HRV=null;devDialog(then);return devCard()}const h=new ASHeart();try{await h.pick();HR=h;h.on('data',v=>{HRV=v;const e=$('hrTxt');if(e)e.textContent=v}).on('state',s=>{if(s!=='on')HRV=null});devDialog(then);devCard()}catch(e){h.close();$('derr').textContent=bleErr(e,'à la ceinture').replace('qu’il est allumé','qu’elle est portée et humide').replace('l’utilise','l’utilise déjà')}};
  $('dX').onclick=()=>then&&!live?then():shut()}
 const devCard=()=>{if(!L)render()};
 
@@ -785,7 +824,7 @@ function needFtp(s,next){if(curFTP()||s.free){next(curFTP()||200);return}
 function startUI(s){needFtp(s,ftp=>{const pick=()=>{const c=HT&&HT.ok;
   dlg(`<h3 style="font-size:20px">${esc(s.t)}</h3><p class="why" style="margin-top:4px">${s.free?'Sans programme : tu règles la pente ou les watts.':fmtMin(s.min)+' · cibles calculées sur '+ftp+' W'}</p>
   <div style="display:grid;gap:8px;margin-top:14px">${c?`<button class="b1" id="g1">Démarrer avec ${esc(HT.name)}</button>`:bleOK()?`<button class="b1" id="g2">Connecter mon home trainer</button>`:`<p class="note" style="margin:0">${NOBLE}</p>`}
-  ${s.free&&!c?'':c?'':`<button class="${bleOK()?'b2':'b1'}" id="g3">Au chrono, sans connexion</button>`}${c?'':`<button class="b2" id="g4">Essayer avec le simulateur</button>`}${bleOK()?`<button class="b3" id="g5">${HR&&HR.ok?'♥ '+esc(HR.name)+' connectée':'Réglages et ceinture cardio'}</button>`:''}<button class="b2" id="gx">Annuler</button></div>`);
+  ${s.free&&!c?'':c?'':`<button class="${bleOK()?'b2':'b1'}" id="g3">Au chrono, sans connexion</button>`}${c?'':`<button class="b2" id="g4">Essayer avec le simulateur</button>`}${bleOK()?`<div style="border:1px solid var(--line);border-radius:14px;padding:10px 12px">${ASHR.row('b2')}</div>`:''}${c?'<button class="b3" id="g5">Réglages du home trainer</button>':''}<button class="b2" id="gx">Annuler</button></div>`);ASHR.paint();
   const on=(i,f)=>{if($(i))$(i).onclick=f};on('g1',()=>{shut();liveStart(s,ftp)});on('g2',()=>devDialog(()=>pick()));on('g3',()=>{shut();liveStart(s,ftp,true)});on('g4',()=>{useHT(new ASSim());shut();liveStart(s,ftp)});on('g5',()=>devDialog(()=>pick()));on('gx',shut)};pick()})}
 
 /* ---------- live session ---------- */
@@ -814,7 +853,7 @@ function tick(){if(!L)return;const now=Date.now();let dt=Math.max(0,(now-L.last)
  if(L.st!=='run'){liveDraw();return}
  step(dt);if(L){apply();liveDraw();if(L&&now-L.sv>15000){L.sv=now;keep()}}}
 function step(dt){while(dt>1e-6&&L){const b=cur(),d=b?Math.min(dt,b.s-L.tb):dt;L.tb+=d;L.el+=d;L.acc+=d;dt-=d;const D=L.ht?HTD:null;
-  while(L.acc>=1){L.acc--;const h=HRV||(D&&D.h)||null;L.smp.push([D?Math.max(0,Math.round(D.p)):null,D&&D.c!=null?Math.round(D.c):null,h,D&&D.v!=null?D.v:null,Math.round((Date.now()-L.t0)/1000)])}
+  while(L.acc>=1){L.acc--;const h=ASHR.now()||(D&&D.h)||null;L.smp.push([D?Math.max(0,Math.round(D.p)):null,D&&D.c!=null?Math.round(D.c):null,h,D&&D.v!=null?D.v:null,Math.round((Date.now()-L.t0)/1000)])}
   if(!b)continue;const left=Math.ceil(b.s-L.tb);if(left<=3&&left>0&&left!==L.bt&&b.s>20&&L.i<L.bl.length-1){L.bt=left;beep(660,120)}
   if(L.tb>=b.s-.01)nextB()}}
 function nextB(){L.bt=-1;L.tb=0;L.slow=0;L.i++;if(L.i>=L.bl.length){L.i=L.bl.length-1;L.tb=L.bl[L.i].s;finish(true);return}beep(990,350,.25);const e=L.bl[L.i];if(navigator.vibrate)try{navigator.vibrate(120)}catch(x){}if(e.label==='Test 20 min'){L.grade=2;L.fw=Math.round(L.ftp/5)*5}}
@@ -823,10 +862,11 @@ function liveShell(){const f=L.s.free;$('live').innerHTML=`<div class="in"><div 
  <div class="lb"><div><h2 id="lvB"></h2><small id="lvS"></small></div><div class="tm" id="lvT2" role="timer"></div></div>
  <div class="pw"><div class="n"><span id="lvP">–</span><i>W</i></div><div class="g" id="lvG"></div></div>
  <div class="l3"><div><b id="lvC">–</b><span id="lvCl">cadence</span></div><div><b id="lvH">–</b><span>cardio</span></div><div><b id="lvR">–</b><span>${f?'moyenne (W)':'reste'}</span></div></div>
+ <button class="k sm" type="button" data-hroff data-hrc data-hrl="♥ Connecter ma ceinture cardio" hidden></button>
  <div class="lp"><svg class="ch" viewBox="0 0 600 110" preserveAspectRatio="none" role="img" aria-label="Profil de la séance et puissance réalisée">${f?'':bars(L.bl,600,110,.55)}<path id="lvL" fill="none" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/><line id="lvX" y1="0" y2="110" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div>
  <div class="nx" id="lvNx"></div><div class="lc2" id="lvMan"></div>
  <div class="lc"><button class="k" data-lk="-">− 5 %</button><button class="k go" data-lk="pp" id="lvPP">Pause</button><button class="k" data-lk="+">+ 5 %</button></div>
- <div class="lc2"><button class="k sm" data-lk="erg" id="lvErg">ERG : oui</button><button class="k sm" data-lk="next" ${f?'hidden':''}>Bloc suivant</button><button class="k sm" data-lk="end">Terminer</button></div></div>`;liveDraw(true)}
+ <div class="lc2"><button class="k sm" data-lk="erg" id="lvErg">ERG : oui</button><button class="k sm" data-lk="next" ${f?'hidden':''}>Bloc suivant</button><button class="k sm" data-lk="end">Terminer</button></div></div>`;ASHR.paint();liveDraw(true)}
 function liveDraw(){if(!L||$('live').hidden)return;const b=cur(),D=L.ht&&HTD&&Date.now()-HTD.at<5000?HTD:null,man=manual(),w=man?(L.mode==='w'||!(HT&&HT.caps.sim)?L.fw:null):tgt(),tx=(i,t)=>{const e=$(i);if(e&&e.textContent!==t)e.textContent=t};
  $('lvD').className='dot '+(L.ht?(HT&&HT.ok?'on':'lost'):'');tx('lvN',L.ht?(HT?HT.name:'Home trainer')+(L.sim?' · démo':''):'Au chrono');tx('lvE',mmss(L.el));
  const m=$('lvM'),msg=L.st==='wait'?'Pédale pour démarrer':L.st==='pause'?'En pause':L.st==='auto'?(L.msg==='lost'?'Signal perdu : reconnexion en cours':'Pause automatique : pédale pour reprendre'):L.slow?'Cadence basse : la résistance baisse, relance les jambes':'';
@@ -837,7 +877,7 @@ function liveDraw(){if(!L||$('live').hidden)return;const b=cur(),D=L.ht&&HTD&&Da
  else if(L.s.free)g=L.mode==='g'&&HT&&HT.caps.sim?`Pente <b>${L.grade.toFixed(1).replace('.',',')} %</b>`:`Cible <b>${L.fw} W</b>`;
  else{g=L.ht?`Cible <b>${tgt()} W</b>`:'Ta cible';if(p!=null&&L.st==='run'){const d=p-tgt();if(Math.abs(d)<=Math.max(8,tgt()*.06)){col='#5fd08f';g+=' · dans la cible'}else{col=d<0?'#6cc5ff':'#ffb37f';g+=` · ${d>0?'+':'−'}${Math.abs(d)} W`}}}
  if($('lvG').innerHTML!==g)$('lvG').innerHTML=g;$('lvG').style.color=col;
- tx('lvC',D&&D.c!=null?String(Math.round(D.c)):'–');const h=HRV||(D&&D.h);tx('lvH',h?String(h):'–');
+ tx('lvC',D&&D.c!=null?String(Math.round(D.c)):'–');const h=ASHR.now()||(D&&D.h);tx('lvH',h?String(h):'–');
  const T=b?L.bl.reduce((a,x)=>a+x.s,0):Math.max(1800,L.el*1.05),pos=b?L.bl.slice(0,L.i).reduce((a,x)=>a+x.s,0)+L.tb:L.el;
  if(b)tx('lvR',mmss(T-pos));else{const a=L.smp.map(x=>x[0]).filter(x=>x!=null);tx('lvR',a.length?String(Math.round(avgN(a))):'–')}
  $('lvX').setAttribute('x1',pos/T*600);$('lvX').setAttribute('x2',pos/T*600);
