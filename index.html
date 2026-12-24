@@ -1264,7 +1264,7 @@ function render(){const lv=lvOf(totXP());$('ring').innerHTML=ring(lv,30);$('lvT'
  $('main').innerHTML=ask?vAsk():VIEW==='plan'?vPlan():VIEW==='lib'?vLib():VIEW==='prog'?vProg():VIEW==='set'?vSet():vToday();ASHR.paint();
  try{const p=phys();if(p.lthr>0||p.fcmax>0)localStorage.setItem('as_hr_ref',JSON.stringify({lthr:p.lthr||0,fcmax:p.fcmax||0}))}catch(e){}
  if($('ask')){$('ask').onchange=()=>{$('evb').hidden=$('ask').querySelector('input[name=goal]:checked').value!=='event'};$('noplan').onclick=()=>{if(!S.cfg)S.free=true;VIEW=S.cfg?'set':'today';save();render();scrollTo(0,0)};
-  $('ask').onsubmit=e=>{e.preventDefault();const c=readAsk();if(typeof c==='string'){$('aerr').textContent=c;return}const f=c._ftp;delete c._ftp;S.cfg=c;if(f&&f!==curFTP())setFTP(f,'Saisie');VIEW='today';save();render();scrollTo(0,0);toast('Ton plan est prêt')}}
+  $('ask').onsubmit=e=>{e.preventDefault();const c=readAsk();if(typeof c==='string'){$('aerr').textContent=c;return}const f=c._ftp;delete c._ftp;AS_USE('plan');S.cfg=c;if(f&&f!==curFTP())setFTP(f,'Saisie');VIEW='today';save();render();scrollTo(0,0);toast('Ton plan est prêt')}}
  if($('phy'))$('phy').onsubmit=e=>{e.preventDefault();const f=+$('pf').value||0,l=+$('pl').value||0,m=+$('pm').value||0;if(f&&(f<60||f>550)){$('perr').textContent='FTP : entre 60 et 550 W.';return}if(l&&m&&l>=m){$('perr').textContent='La FC au seuil doit être plus basse que la FC max.';return}if(l&&l!==phys().lthr)S.lthrPend=true;S.lthr=l;S.fcmax=m;S.kg=+String($('pk').value).replace(',','.')||0;if(f&&f!==curFTP())setFTP(f,'Saisie');save();render();toast('Repères enregistrés')};
  if($('obeep'))$('obeep').onchange=e=>{S.opt={...S.opt,beep:e.target.checked};save()}}
 const go=v=>{VIEW=v;render();scrollTo(0,0)};
@@ -1302,7 +1302,7 @@ const beep=(f,ms,v)=>{if(S.opt.beep===false||!AC)return;try{const o=AC.createOsc
 const wake=async()=>{try{if(L&&navigator.wakeLock&&document.visibilityState==='visible')WL=await navigator.wakeLock.request('screen')}catch(e){}};
 function liveStart(s,ftp,chrono){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();AC.resume&&AC.resume()}catch(e){}
  const now=Date.now();L={s,ftp,bl:s.free?null:s.bl,ht:!chrono&&!!HT,sim:!!(HT&&HT.sim&&!chrono),i:0,tb:0,el:0,acc:0,last:now,t0:now,st:chrono?'run':'wait',bias:1,erg:true,smp:[],mode:HT&&HT.caps.sim?'g':'w',grade:s.free?1:2,fw:Math.round(ftp*.6/5)*5,still:0,slow:0,resAt:now,bt:-1,sv:0,p3:[]};
- $('live').hidden=false;document.body.classList.add('live');document.body.style.overflow='hidden';liveShell();wake();clearInterval(TM);TM=setInterval(tick,500);apply();if(chrono)beep(880,250)}
+ $('live').hidden=false;document.body.classList.add('live');document.body.style.overflow='hidden';liveShell();wake();clearInterval(TM);TM=setInterval(tick,500);apply();if(chrono)beep(880,250);if(!L.sim)AS_USE('debut')}
 const cur=()=>L.bl&&L.bl[L.i],isTest=()=>{const b=cur();return!!(b&&b.label==='Test 20 min')};
 /* manual resistance: free ride, FTP test (you must be able to push as hard as you can) or ERG switched off */
 const manual=()=>L.s.free||isTest()||!L.erg;
@@ -1396,7 +1396,7 @@ function summary(R){const s=R.s,min=Math.round(R.smp.length/60),st=rideStats(R.s
  $('dlg').oncancel=e=>e.preventDefault();
  $('sf').onsubmit=e=>{$('dlg').oncancel=null;if(e.submitter&&e.submitter.value!=='ok'){smpDel('cur');REC=null;setTimeout(render);return toast('Séance non gardée')}
   const r={id:rid(R.t0),date:day,t:s.t,k:s.kind||'libre',min,xp,rpe:+(($('sf').querySelector('input[name=rpe]:checked')||{}).value||2),src:R.ht?'ht':'chrono',...st,b:bil};if(planned&&$('sfP').checked)r.ses=s.id;fitGet($('sf'),r);
-  if(f&&$('sfF').checked)setFTP(f,nf?'Test':'Séance');if($('sfH')&&$('sfH').checked)setLTHR(lh);smpPut(r.id,{t0:R.t0,smp:R.smp});smpDel('cur');REC=null;prune();addRide(r)}}
+  if(f&&$('sfF').checked)setFTP(f,nf?'Test':'Séance');if($('sfH')&&$('sfH').checked)setLTHR(lh);smpPut(r.id,{t0:R.t0,smp:R.smp});AS_USE('fin');smpDel('cur');REC=null;prune();addRide(r)}}
 async function prune(){const k=(await smpKeys()||[]).filter(x=>String(x).startsWith('bike-')).sort();for(const x of k.slice(0,-30))smpDel(x)}
 function addRide(r){const l0=lvOf(totXP());S.rides.push(r);S.rides.sort((a,b)=>a.id.localeCompare(b.id));if(r.ses){if(!multiOn())S.done[r.ses]={st:'ok',min:r.min,rpe:r.rpe,at:Date.now()};if(S.skip)delete S.skip[r.ses]}save();render();const l1=lvOf(totXP());toast(l1>l0?'Niveau AS '+l1+' ! +'+r.xp+' XP':r.xp?'+'+r.xp+' XP · sortie enregistrée':'Sortie enregistrée')}
 const statBox=r=>{const o=[[fmtMin(r.min),'durée'],r.ap&&[r.ap+' W','puissance moyenne'],r.np&&[r.np+' W','puissance normalisée'],r.ac&&[r.ac,'cadence (tr/min)'],r.ah&&[r.ah,'cardio moyen'],r.km&&[String(r.km).replace('.',',')+' km','distance'],r.kj&&[r.kj+' kJ','travail'],r.tss&&[r.tss,'charge (TSS)']].filter(Boolean);return `<div class="stats">${o.map(([a,b])=>`<div><b>${a}</b><span>${b}</span></div>`).join('')}</div>`};
@@ -1404,11 +1404,11 @@ const statBox=r=>{const o=[[fmtMin(r.min),'durée'],r.ap&&[r.ap+' W','puissance 
 function manualUI(s){const race=s.kind==='race',day=s.date&&s.date<=today()?s.date:today();dlg(`<form method="dialog" id="mf"><h3 style="font-size:20px">${esc(s.t)}</h3><p class="why" style="margin-top:4px">${esc(cap(fmtDay(day)))}</p><div class="fl" style="margin-top:12px"><label class="f">Durée (min)<input id="mm" type="number" inputmode="numeric" min="5" max="900" value="${s.min||''}" required></label><label class="f">Puissance moyenne (W)<input id="mw" type="number" inputmode="numeric" min="0" max="600" placeholder="Facultatif"></label></div>${s.kind==='ftp'?'<label class="f" style="margin-top:12px">Moyenne des 20 min (W)<input id="mt" type="number" inputmode="numeric" min="60" max="600"><small>L’appli en déduit ta FTP (95 %)</small></label>':''}
  <fieldset style="margin-top:14px"><legend style="font-size:15px">Ton ressenti</legend><div class="opts" style="grid-template-columns:repeat(3,1fr)">${[[1,'Facile'],[2,'Juste'],[3,'Dur']].map(([v,l])=>`<label class="opt"><input type="radio" name="rpe" value="${v}" ${v===2?'checked':''}><span><b>${l}</b></span></label>`).join('')}</div></fieldset>${fitAsk(day===today()?fitTrial(Date.now()):null)}<div class="rw"><button class="b2" value="x" formnovalidate>Annuler</button><button class="b1" value="ok" style="flex:1">Valider</button></div></form>`);
  $('mf').onsubmit=e=>{if(e.submitter&&e.submitter.value!=='ok')return;const min=clampN(Math.round(+$('mm').value||0),5,900),w=+$('mw').value||0,dup=already(day,min),t=$('mt')&&+$('mt').value,now=new Date();if(t)setFTP(t*.95,'Test');
-  const r={id:'bike-'+day.replace(/-/g,'')+'-'+pad2(now.getHours())+pad2(now.getMinutes())+pad2(now.getSeconds()),date:day,t:s.t,k:s.kind,min,xp:dup?0:race?1000:Math.min(1500,Math.round(min*2.5)),rpe:+(($('mf').querySelector('input[name=rpe]:checked')||{}).value||2),src:'manuel'};if(w)r.ap=w;if(s.id)r.ses=s.id;fitGet($('mf'),r);addRide(r);if(dup)toast('Séance cochée : son XP était déjà comptée par ton import')}}
+  const r={id:'bike-'+day.replace(/-/g,'')+'-'+pad2(now.getHours())+pad2(now.getMinutes())+pad2(now.getSeconds()),date:day,t:s.t,k:s.kind,min,xp:dup?0:race?1000:Math.min(1500,Math.round(min*2.5)),rpe:+(($('mf').querySelector('input[name=rpe]:checked')||{}).value||2),src:'manuel'};if(w)r.ap=w;if(s.id)r.ses=s.id;AS_USE('note');fitGet($('mf'),r);addRide(r);if(dup)toast('Séance cochée : son XP était déjà comptée par ton import')}}
 async function rideUI(id){const r=S.rides.find(x=>x.id===id);if(!r)return toast('Sortie enregistrée sur un autre appareil : elle arrive à la prochaine synchronisation');const d=await smpGet(id);let ch='';if(d&&d.smp&&!r.b)try{r.b=rideBil(d.smp,{k:r.k},[r.src==='ht'?'home trainer':'',d.smp.some(x=>x[2]>0)?'cardio':''].filter(Boolean))}catch(e){}
  const full=r.b&&r.b.c;if(!full&&d&&d.smp.some(x=>x[0]!=null)){const p=d.smp.map(x=>x[0]||0),n=Math.min(300,p.length),k=p.length/n,q=[...Array(n)].map((_,i)=>avgN(p.slice(Math.floor(i*k),Math.max(Math.floor(i*k)+1,Math.floor((i+1)*k))))),mx=Math.max(100,...q)*1.08,f=curFTP();
   ch=`<svg class="ch" viewBox="0 0 340 146" style="margin-top:14px" role="img" aria-label="Puissance pendant la sortie, moyenne ${r.ap} watts"><path d="M0 130${q.map((v,i)=>'L'+(i/(n-1)*340).toFixed(1)+' '+(130-v/mx*126).toFixed(1)).join('')}L340 130Z" fill="#ff6b2c" opacity=".28"/><path d="M${q.map((v,i)=>(i/(n-1)*340).toFixed(1)+' '+(130-v/mx*126).toFixed(1)).join('L')}" fill="none" stroke="#c2410c" stroke-width="2"/>${f&&f<mx?`<line x1="0" x2="340" y1="${130-f/mx*126}" y2="${130-f/mx*126}" stroke="#5b6070" stroke-dasharray="4 4"/><text x="340" y="${126-f/mx*126}" text-anchor="end" font-size="13" fill="#5b6070">FTP ${f} W</text>`:''}<text x="0" y="144" font-size="13" fill="#5b6070">0</text><text x="340" y="144" text-anchor="end" font-size="13" fill="#5b6070">${fmtMin(r.min)}</text></svg>`}
- dlg(`<h3 style="font-size:20px">${esc(r.t)}</h3><p class="why" style="margin-top:4px">${esc(cap(fmtDay(r.date)))} · ${{ht:'home trainer',chrono:'au chrono',manuel:'saisie à la main',import:'import de ta montre'}[r.src]||''}${r.xp?' · +'+r.xp+' XP':''}</p>${r.b?statBox({min:r.min,km:r.km}):statBox(r)}${ch}${bilV(r,r.b,(b,a)=>{r.b=b;const x=b.x;[['ap','ap'],['np','np'],['ac','cad'],['ah','hr'],['mh','hrm'],['kj','kj'],['tss','tss'],['bp','bp']].forEach(([k,q])=>{if(x[q])r[k]=x[q]});if(a.dist>0&&!r.km)r.km=Math.round(a.dist/100)/10;save();rideUI(id);toast('Bilan complété avec ta montre')},()=>{delete r.b.g;save();rideUI(id);toast('Parcours effacé')})}<div class="rw">${d&&r.src==='ht'?'<button class="b1" id="rT">Fichier pour Strava ou Garmin (.tcx)</button>':''}<button class="b2" id="rD">Supprimer</button><button class="b2" id="rX">Fermer</button></div>${r.src==='ht'&&!d?'<p class="note">Le détail seconde par seconde est resté sur l’appareil qui a enregistré la séance.</p>':''}`);
+ dlg(`<h3 style="font-size:20px">${esc(r.t)}</h3><p class="why" style="margin-top:4px">${esc(cap(fmtDay(r.date)))} · ${{ht:'home trainer',chrono:'au chrono',manuel:'saisie à la main',import:'import de ta montre'}[r.src]||''}${r.xp?' · +'+r.xp+' XP':''}</p>${r.b?statBox({min:r.min,km:r.km}):statBox(r)}${ch}${bilV(r,r.b,(b,a)=>{r.b=b;const x=b.x;[['ap','ap'],['np','np'],['ac','cad'],['ah','hr'],['mh','hrm'],['kj','kj'],['tss','tss'],['bp','bp']].forEach(([k,q])=>{if(x[q])r[k]=x[q]});if(a.dist>0&&!r.km)r.km=Math.round(a.dist/100)/10;save();rideUI(id);AS_USE('import');toast('Bilan complété avec ta montre')},()=>{delete r.b.g;save();rideUI(id);toast('Parcours effacé')})}<div class="rw">${d&&r.src==='ht'?'<button class="b1" id="rT">Fichier pour Strava ou Garmin (.tcx)</button>':''}<button class="b2" id="rD">Supprimer</button><button class="b2" id="rX">Fermer</button></div>${r.src==='ht'&&!d?'<p class="note">Le détail seconde par seconde est resté sur l’appareil qui a enregistré la séance.</p>':''}`);
  $('rX').onclick=shut;if($('rT'))$('rT').onclick=()=>{dl(tcx(r,d.t0,d.smp),'AS-Bike-'+r.date+'-'+slug(r.t)+'.tcx','application/vnd.garmin.tcx+xml');toast('Fichier prêt : importe-le sur strava.com ou Garmin Connect')};
  $('rD').onclick=()=>{dlg(`<h3 style="font-size:20px">Supprimer cette sortie ?</h3><p class="why">${esc(r.t)}, ${esc(shortDay(r.date))}. Son XP est retirée et la séance de ton plan redevient à faire. C’est définitif.</p><div class="rw"><button class="b2" id="qN">Garder</button><button class="b1" id="qY" style="flex:1">Supprimer</button></div>`);$('qN').onclick=()=>rideUI(id);$('qY').onclick=()=>{S.rides=S.rides.filter(x=>x.id!==id);S.del[id]=Date.now();if(r.ses&&S.done[r.ses])S.done[r.ses]={st:'none',at:Date.now()};smpDel(id);save();shut();render();toast('Sortie supprimée')}}}
 const slug=t=>String(t).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'');
@@ -1422,14 +1422,14 @@ function rideImp(){const i=document.createElement('input');i.type='file';i.multi
    const same=S.rides.find(r=>r.date===day&&!r.fid&&Math.abs(r.min-min)<=Math.max(4,min*.1));if(same){Object.assign(same,{...o,...same,fid,b:ASBIL.join(same.b,b)});c++;return}
    const ses=allS().find(s=>s.date===day&&s.kind!=='race'&&!doneOf(s.id)&&Math.abs(s.min-min)<=s.min*.35),g=day<addD(today(),-28)||already(day,min)?0:Math.min(1500,Math.round(min*2.5)),r={id:fid,fid,date:day,t:ses?ses.t:a.ind?'Home trainer':'Sortie vélo',k:ses?ses.kind:'libre',min,xp:g,rpe:2,src:'import',...o,b};
    if(ses){r.ses=ses.id;if(!multiOn())S.done[ses.id]={st:'ok',min,rpe:2,at:Date.now()};PC=null}S.rides.push(r);n++;xp+=g});
-  if(!n&&!c)return toast('Déjà dans AS Bike, rien de nouveau');S.rides.sort((a,b)=>a.id.localeCompare(b.id));save();render();const l1=lvOf(totXP());toast((l1>l0?'Niveau AS '+l1+' ! ':'')+[n?n+' sortie'+(n>1?'s':'')+' ajoutée'+(n>1?'s':''):'',c?c+' bilan'+(c>1?'s':'')+' complété'+(c>1?'s':''):'',xp?'+'+xp+' XP':''].filter(Boolean).join(' · '))};i.click()}
+  if(!n&&!c)return toast('Déjà dans AS Bike, rien de nouveau');AS_USE('import');S.rides.sort((a,b)=>a.id.localeCompare(b.id));save();render();const l1=lvOf(totXP());toast((l1>l0?'Niveau AS '+l1+' ! ':'')+[n?n+' sortie'+(n>1?'s':'')+' ajoutée'+(n>1?'s':''):'',c?c+' bilan'+(c>1?'s':'')+' complété'+(c>1?'s':''):'',xp?'+'+xp+' XP':''].filter(Boolean).join(' · '))};i.click()}
 let SHOWN=null;
 const sesUI=s=>{SHOWN=s;dlg(sesCard(s,true).replace('class="card"','class="card" style="padding:0;margin:0"')+'<button class="b2 full" id="sx" style="margin-top:12px">Fermer</button>');$('sx').onclick=shut};
 
 document.addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;const d=t.dataset;
  if(d.lk)return liveKey(d.lk);if(d.v)return go(d.v);if(d.ask)return go('ask');if(d.dev)return devDialog();if(d.free)return startUI({t:'Sortie libre',free:true,kind:'libre'});
  if(d.wk!==undefined){const p=$('wk'+d.wk),o=p.hidden;p.hidden=!o;t.setAttribute('aria-expanded',String(o));return}
- if(d.open)return sesUI(findS(d.open));if(d.lib)return sesUI(woSession(phys(),d.lib,LIBM[d.lib]||WO[d.lib].m[Math.min(1,WO[d.lib].m.length-1)]));if(d.ride)return rideUI(d.ride);if(d.rimp)return rideImp();
+ if(d.open)return sesUI(findS(d.open));if(d.lib)return sesUI(woSession(phys(),d.lib,LIBM[d.lib]||WO[d.lib].m[Math.min(1,WO[d.lib].m.length-1)]));if(d.ride){AS_USE('bilan');return rideUI(d.ride)};if(d.rimp)return rideImp();
  if(d.rec){const r=REC;REC=null;return summary(r)}
  if(d.go!==undefined)return startUI(findS(d.go)||SHOWN);if(d.man)return manualUI(findS(d.man));
  if(d.zwo!==undefined){const s=findS(d.zwo)||SHOWN;dl(zwo({...s,date:s.date||today()}),'AS-Bike-'+slug(s.t)+'.zwo','application/xml');return toast('Fichier .zwo prêt pour ton appli de home trainer')}
@@ -1516,6 +1516,32 @@ window.AS_AVIS={app:'bike',name:'AS Bike',cache:'as-bike-',sb:()=>sb};
  document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-avis]');if(!b)return;e.preventDefault();open()});
 })();
 /*END-AS-AVIS*/</script>
+<script>/*AS-USAGE*/
+window.AS_USAGE={app:'bike',sb:()=>sb};
+/* AS Coaching · usage count, shared by every AS app (same code everywhere: edit as-usage.js, then run patch_usage.py).
+   Usage: window.AS_USAGE={app, sb} before this code, then AS_USE('plan') where something happens. Openings are counted here.
+   Signed in only. Sends the app and the action, never their content. Nothing is written on the device.
+   The database (portal repo, supabase/usages.sql) adds up per day and answers false when the person refused. */
+(function(){
+ const C=window.AS_USAGE,Q=[];let who='',off='',busy=false,hid=0,box=null;
+ const flush=async()=>{if(busy||!Q.length||!box)return;busy=true;
+  try{const r=await box.auth.getSession(),u=r.data&&r.data.session&&r.data.session.user;
+   if(!u||u.id===off)Q.length=0;
+   while(Q.length){const a=Q[0],{data,error,status}=await box.rpc('usage_ajout',{p_app:C.app,p_action:a});
+    if(error&&(navigator.onLine===false||!status))break; /* no network: kept until it is back, or the page is closed */
+    if(error||data===false){off=u.id;Q.length=0}else if(Q[0]===a)Q.shift()}}
+  catch(e){}finally{busy=false}};
+ window.AS_USE=a=>{if(Q.length<40)Q.push(a);flush()};
+ const enter=u=>{if(u===who)return;Q.length=0;who=u;if(u)setTimeout(()=>AS_USE('ouvre'),0)};
+ /* some apps create their client a little later */
+ let n=0;const wait=()=>{box=C.sb&&C.sb()||null;if(!box){if(n++<60)setTimeout(wait,1000);return}
+  box.auth.onAuthStateChange((e,s)=>{enter(s&&s.user?s.user.id:'')})};
+ wait();
+ addEventListener('online',flush);
+ /* an installed app stays open for days: back after half an hour is a new opening */
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)hid=Date.now();else if(hid&&Date.now()-hid>18e5&&who){hid=0;AS_USE('ouvre')}else flush()});
+})();
+/*END-AS-USAGE*/</script>
 <script>window.AS_INSTALL={name:'AS Bike',key:'bike',bottom:84};
 /* AS Coaching · install banner shared by every AS app.
    Shows "Installer" where the browser allows it (Android, Chrome, Edge) and the steps on iPhone/iPad.
